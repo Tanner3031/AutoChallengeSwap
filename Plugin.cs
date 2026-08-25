@@ -20,7 +20,7 @@ namespace AutoChallengeSwap
     {
         public const string PluginGuid = "com.tanner.bloobs.autochallengeswap";
         public const string PluginName = "Auto Challenge Swap";
-        public const string PluginVersion = "2.16.0";
+        public const string PluginVersion = "2.17.0";
 
         internal static ManualLogSource Log;
 
@@ -90,7 +90,7 @@ namespace AutoChallengeSwap
             BackgroundFillRaw = Config.Bind("2 - Behavior", "BackgroundFillSkills", "SoulBinding",
                 "Comma-separated skills whose XP challenges fill any leftover slot during ANY activity (even while actively skilling), not just when idle. For passive/background skills like SoulBinding that progress on their own. These bypass the idle timer and the per-skill exclusion below. They still only fill genuinely empty slots and never evict anything. Leave blank to disable.");
             PreferNearestCompletion = Config.Bind("2 - Behavior", "PreferNearestCompletion", true,
-                "When challenges compete for limited slots (esp. combat), prefer the ones closest to finishing their current tier so you clear challenges (and unlock slots) faster.");
+                "When challenges compete for limited slots (esp. combat), prefer the best value: challenge points per unit of work still remaining. Damage/mitigation requirements are converted to hits using your current damage stat, so they compare fairly against hit-count challenges. Off = keep whatever order they were found in.");
             RespectAutoProgress = Config.Bind("2 - Behavior", "RespectAutoProgress", true,
                 "Integrity: only auto-track a challenge up to the tier depth your purchased 'Auto Progress' upgrade covers. Tier 1 is always allowed; deeper tiers require the matching Auto Progress level (so the mod doesn't hand out unlimited progression for free).");
             AmbientIdleSeconds = Config.Bind("2 - Behavior", "AmbientIdleSeconds", 10,
@@ -491,36 +491,80 @@ namespace AutoChallengeSwap
             Log($"Adopted {_modManaged.Count} pre-existing tracked challenge(s) as mod-managed.");
         }
 
-        // Fraction (0..1) of the current tier's requirement already met — higher = closer to done.
-        private static float CompletionFraction(ChallengeManager mgr, ChallengeData c)
+        private static bool IsLowPriority(ChallengeData c) => Plugin.LowPriorityTypes.Contains(c.type);
+
+        // Live per-hit damage (or damage reduced) for the combat skill a challenge belongs
+        // to, or 0 if unavailable.
+        private static double GetDamagePerHit(string skill)
+        {
+            var cm = CombatManager.Instance;
+            if (cm == null || string.IsNullOrEmpty(skill)) return 0.0;
+            if (string.Equals(skill, "Strength", StringComparison.OrdinalIgnoreCase))
+                return cm.strengthSkill != null ? cm.strengthSkill.damage : 0.0;
+            if (string.Equals(skill, "Range", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(skill, "Ranged", StringComparison.OrdinalIgnoreCase))
+                return cm.rangeSkill != null ? cm.rangeSkill.rangePower : 0.0;
+            if (string.Equals(skill, "Magic", StringComparison.OrdinalIgnoreCase))
+                return cm.magicSkill != null ? cm.magicSkill.magicPower : 0.0;
+            if (string.Equals(skill, "Defence", StringComparison.OrdinalIgnoreCase))
+                return cm.defenceSkill != null ? cm.defenceSkill._damageReduction : 0.0;
+            return 0.0;
+        }
+
+        // Reward points per unit of remaining work, higher = better value to keep tracked.
+        // Damage/ReduceDamage challenges are converted from raw damage to an equivalent
+        // "hits remaining" using the live per-hit stat for their skill, so a damage tier and
+        // a hit-count tier are compared on the same footing instead of by raw magnitude.
+        private static double RewardEfficiency(ChallengeManager mgr, ChallengeData c)
         {
             double progress = mgr.GetProgress(c.challengeId);
             TierData tier;
             double required;
+            int rewardPoints;
             if (mgr.IsRepeatable(c.challengeId))
             {
                 tier = c.LastTier;
                 int rc = Math.Min(mgr.GetRepeatCount(c.challengeId), 20);
                 required = tier != null ? ChallengeManager.ComputeRepeatableRequirement(tier.requiredAmount, rc) : 0.0;
+                rewardPoints = tier != null
+                    ? Mathf.Max(1, Mathf.RoundToInt(tier.challengePoints * ChallengeManager.GetRepeatMultiplier(rc)))
+                    : 0;
             }
             else
             {
                 tier = c.GetTier(mgr.GetCurrentTierIndex(c.challengeId));
                 required = tier != null ? tier.requiredAmount : 0.0;
+                rewardPoints = tier != null ? tier.challengePoints : 0;
             }
-            if (required <= 0.0) return 0f;
-            return Mathf.Clamp01((float)(progress / required));
+            if (tier == null || required <= 0.0) return 0.0;
+
+            double remaining = Math.Max(required - progress, 0.0);
+            double perHit = 0.0;
+            if (c.type == ChallengeType.Damage || c.type == ChallengeType.ReduceDamage)
+            {
+                perHit = GetDamagePerHit(c.skill);
+                if (perHit > 0.0) remaining /= perHit;
+            }
+
+            double score = rewardPoints / Math.Max(remaining, 1.0);
+            // Guarded at the call site: this runs per candidate per swing, and the interpolation
+            // would otherwise cost the same whether or not verbose logging is on.
+            if (Plugin.VerboseLogging.Value)
+                Log($"[Efficiency] {c.challengeId} type={c.type} skill={c.skill ?? "<null>"} pts={rewardPoints} " +
+                    $"required={required:0.##} progress={progress:0.##} perHit={perHit:0.##} remaining={remaining:0.##} score={score:0.######}");
+            return score;
         }
 
-        private static bool IsLowPriority(ChallengeData c) => Plugin.LowPriorityTypes.Contains(c.type);
-
-        // Order best-first: non-trickle types first, then (optionally) nearest-completion.
+        // Order best-first: non-trickle types first, then (optionally) best reward-per-remaining-effort.
         private static List<ChallengeData> Prioritize(ChallengeManager mgr, IEnumerable<ChallengeData> items)
         {
             var q = items.OrderByDescending(c => !IsLowPriority(c));
             if (Plugin.PreferNearestCompletion.Value)
-                q = q.ThenByDescending(c => CompletionFraction(mgr, c));
-            return q.ToList();
+                q = q.ThenByDescending(c => RewardEfficiency(mgr, c));
+            var result = q.ToList();
+            if (Plugin.VerboseLogging.Value)
+                Log("[Prioritize] order: " + string.Join(" > ", result.Select(c => c.challengeId)));
+            return result;
         }
 
         // Lock/unlock the challenges currently in your slots (persisted across restarts).
@@ -735,18 +779,18 @@ namespace AutoChallengeSwap
         // least-recently-active combat slot, else any mod-managed slot.
         private static ChallengeData PickKillBorrow(ChallengeManager mgr)
         {
-            ChallengeData total = null, leastComplete = null;
-            float worst = float.MaxValue;
+            ChallengeData total = null, leastValuable = null;
+            double worst = double.MaxValue;
             foreach (var t in mgr.TrackedChallenges)
             {
                 if (t == null || !_modManaged.Contains(t.challengeId)) continue; // never borrow locked/manual
                 if (t.type == ChallengeType.Experience &&
                     string.Equals(t.targetItemName, "Total Experience", StringComparison.OrdinalIgnoreCase))
                     total = t;
-                float frac = CompletionFraction(mgr, t);
-                if (frac < worst) { worst = frac; leastComplete = t; }
+                double score = RewardEfficiency(mgr, t);
+                if (score < worst) { worst = score; leastValuable = t; }
             }
-            return total ?? leastComplete; // prefer lending the Total XP slot, else the furthest-from-done
+            return total ?? leastValuable; // prefer lending the Total XP slot, else the least valuable to keep
         }
 
         // ---- Combat: keep the actively-progressing Hit/Damage challenges tracked -----
@@ -863,6 +907,14 @@ namespace AutoChallengeSwap
         // disturbing the player's manual picks.
         private static void ApplyDesired(ChallengeManager mgr, List<ChallengeData> desired)
         {
+            // `desired` can contain several conflicting ladder rungs at once (only one can ever
+            // be tracked). Keep just the highest-priority one per conflictGroup — otherwise a
+            // lower-priority rung that's already tracked never gets evicted (it's still
+            // "somewhere in desired"), and it silently blocks the actual winner via conflict.
+            var seenGroups = new HashSet<string>();
+            desired = desired.Where(d =>
+                string.IsNullOrEmpty(d.conflictGroup) || seenGroups.Add(d.conflictGroup)).ToList();
+
             var desiredIds = new HashSet<string>(desired.Select(d => d.challengeId));
 
             DoSuppressed(() =>
@@ -902,39 +954,44 @@ namespace AutoChallengeSwap
         // Combat challenges form a ladder that shares a category+skill: e.g. every "Deal Ranged
         // Damage" challenge is type=Damage, category="Damage", skill="Ranged", differing only by
         // the skill level it unlocks at (Lvl 1, 26, 51, ...). The game credits progress to ALL
-        // tracked matches; this decides which one to track. Per design we climb the ladder: track
-        // the HIGHEST challenge the player has UNLOCKED (so as new rungs unlock the mod moves up
-        // to them, chasing the biggest long-term payout), preferring one that still has tiers left
-        // over a maxed/repeatable one. Locked challenges are never returned, so the mod can't grant
-        // progress the player hasn't earned. (The old logic returned the FIRST category+skill match
-        // and then camped/looped it forever — it never advanced to higher siblings as they unlocked.)
+        // tracked matches, but every rung shares a conflictGroup so only ONE can be tracked; this
+        // decides which. We pick the best RewardEfficiency rung — points per unit of remaining
+        // work — rather than simply the highest unlocked one, because a higher rung often costs
+        // several times the effort for the same points. Prefers a rung with tiers left over a
+        // maxed/repeatable one. Locked challenges are never returned, so the mod can't grant
+        // progress the player hasn't earned. (Earlier logic climbed to the HIGHEST unlocked rung,
+        // which meant camping a 169k-damage tier while a 10.9k one sat 87% finished.)
         private static ChallengeData FindChallenge(ChallengeType type, string target, string skill)
         {
-            if (Plugin.AllChallenges == null)
-                return ChallengeManager.Instance?.GetChallengeByTarget(target, type);
-
             var mgr = ChallengeManager.Instance;
+            // Scoring needs the manager; without it (or the challenge list) fall back to the
+            // game's own lookup rather than guessing.
+            if (Plugin.AllChallenges == null || mgr == null)
+                return mgr?.GetChallengeByTarget(target, type);
+
             var pdm = playerDataManager.Instance;
 
             ChallengeData bestIncomplete = null, bestRepeatable = null;
+            double incompleteScore = double.MinValue, repeatableScore = double.MinValue;
             foreach (var c in GetLadder(type, target, skill))
             {
                 // Unlocked (mirrors the game's Locked gate) and otherwise trackable
                 // (exclusions / RespectAutoProgress / not a maxed non-repeatable).
                 if (!ChallengeUIManager.MeetsLevelRequirement(pdm, c)) continue;
-                if (mgr != null && !IsTrackable(mgr, c)) continue;
+                if (!IsTrackable(mgr, c)) continue;
 
-                if (mgr != null && mgr.IsFullyCompleted(c.challengeId))
+                double score = RewardEfficiency(mgr, c);
+                if (mgr.IsFullyCompleted(c.challengeId))
                 {
-                    if (bestRepeatable == null || c.levelRequired > bestRepeatable.levelRequired) bestRepeatable = c;
+                    if (score > repeatableScore) { repeatableScore = score; bestRepeatable = c; }
                 }
-                else if (bestIncomplete == null || c.levelRequired > bestIncomplete.levelRequired)
+                else if (score > incompleteScore)
                 {
-                    bestIncomplete = c;
+                    incompleteScore = score; bestIncomplete = c;
                 }
             }
-            // Highest unlocked with tiers remaining; else highest unlocked repeatable; else none
-            // (bail rather than track a locked or maxed-non-repeatable challenge).
+            // Best-value unlocked rung with tiers remaining; else best unlocked repeatable; else
+            // none (bail rather than track a locked or maxed-non-repeatable challenge).
             return bestIncomplete ?? bestRepeatable;
         }
 
