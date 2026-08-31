@@ -20,7 +20,7 @@ namespace AutoChallengeSwap
     {
         public const string PluginGuid = "com.tanner.bloobs.autochallengeswap";
         public const string PluginName = "Auto Challenge Swap";
-        public const string PluginVersion = "2.16.0";
+        public const string PluginVersion = "2.17.0";
 
         internal static ManualLogSource Log;
 
@@ -41,6 +41,7 @@ namespace AutoChallengeSwap
         internal static ConfigEntry<bool> SuppressNotifications;
         internal static ConfigEntry<bool> RespectAutoProgress;
         internal static ConfigEntry<int> AmbientIdleSeconds;
+        internal static ConfigEntry<bool> ConcurrentBury;
 
         // --- Combat ---
         internal static ConfigEntry<bool> KillSwapAtDeath;
@@ -116,6 +117,9 @@ namespace AutoChallengeSwap
                 "Comma-separated ChallengeType names ranked BELOW everything else when slots are contested (the slow 'trickle' challenges).");
             LockedIdsRaw = Config.Bind("4 - Rules (advanced)", "LockedChallengeIds", "",
                 "Internal: challenge IDs you've locked with the Lock hotkey. Usually managed via the hotkey, not edited by hand.");
+
+            ConcurrentBury = Config.Bind("2 - Behavior", "ConcurrentBury", true,
+                "Track 'Bury' alongside your main action (like Fishing) so they share slots instead of evicting each other.");
 
             RebuildCaches();
             // Rebuild parsed caches AND force the next event to re-evaluate slots. Without the
@@ -469,6 +473,10 @@ namespace AutoChallengeSwap
         private static ChallengeData _killTracked;
         private static ChallengeData _killBorrowedVictim;
 
+        //---- Bury recency: track the last time a Bury challenge was credited, so it can share slots with the main action.
+        private static float _lastBuryTime = -9999f;
+        private static ChallengeData _recentBuryChallenge;
+
         internal static bool Suppressing;
 
         internal static void ForceRecomputeNext()
@@ -490,6 +498,31 @@ namespace AutoChallengeSwap
                 if (t != null && !Plugin.Locked.Contains(t.challengeId)) _modManaged.Add(t.challengeId);
             Log($"Adopted {_modManaged.Count} pre-existing tracked challenge(s) as mod-managed.");
         }
+        private static void HandleBury(ChallengeManager mgr, ChallengeType type, string target)
+        {
+            ChallengeData c = mgr.GetChallengeByTarget(target, type);
+            if (c == null || !IsTrackable(mgr, c)) return;
+
+            _lastBuryTime = Time.time;
+            _recentBuryChallenge = c;
+
+            // If we have a main action running, re-trigger it so it pulls in the Bury challenge
+            if (!string.IsNullOrEmpty(_currentActionKey))
+            {
+                string[] parts = _currentActionKey.Split(':');
+                if (parts.Length == 2 && Enum.TryParse(parts[0], out ChallengeType mainType))
+                {
+                    _currentActionKey = null; // Force a recompute
+                    HandleAction(mgr, mainType, parts[1]);
+                }
+            }
+            else
+            {
+                // No main action? Act like a standard action.
+                HandleAction(mgr, type, target);
+            }
+        }
+
 
         // Fraction (0..1) of the current tier's requirement already met — higher = closer to done.
         private static float CompletionFraction(ChallengeManager mgr, ChallengeData c)
@@ -601,11 +634,14 @@ namespace AutoChallengeSwap
                     return; // kills are owned by the Die() hook — don't recompute here
 
                 bool isCombat = Plugin.CombatTypes.Contains(type);
+                bool isBury = Plugin.ConcurrentBury.Value && type.ToString() == "Bury";
                 bool isAction = Plugin.ActionTypes.Contains(type);
                 if (isCombat || isAction) _lastPrimaryTime = Time.time;
 
                 if (isCombat)
                     HandleCombat(__instance, type, target, skill);
+                else if (isBury)
+                HandleBury(__instance, type, target);
                 else if (isAction)
                     HandleAction(__instance, type, target);
                 else if (Plugin.FillEmptyWithAmbient.Value)
@@ -815,6 +851,18 @@ namespace AutoChallengeSwap
             // Fill any slot still open after the activity's own challenges with passive
             // background skills (e.g. SoulBinding). Lowest priority, free-budget only.
             AppendBackgroundFills(mgr, desired);
+            
+            // Inject concurrent bury if it happened recently
+            if (Plugin.ConcurrentBury.Value && _recentBuryChallenge != null)
+            {
+                if (Time.time - _lastBuryTime <= 4f && IsTrackable(mgr, _recentBuryChallenge))
+                {
+                    if (!desired.Contains(_recentBuryChallenge))
+                    {
+                        desired.Insert(0, _recentBuryChallenge); // Insert at the top to guarantee a slot
+                    }
+                }
+            }
 
             if (desired.Count == 0) return;
 
