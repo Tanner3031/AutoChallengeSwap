@@ -14,6 +14,9 @@ to re-track challenges by hand.
 - **Pin Total XP** so it's always in a slot (optional; auto-drops during combat if you want).
 - **Respect Auto Progress** — only auto-tracks a challenge as deep as your purchased Auto Progress
   upgrade covers, so the mod never hands out free progression.
+- **Drop stale challenges** — automatically abandons mod-managed challenges that stop making
+  progress for the configured `DropUntracked` timeout (60 seconds by default; set to 0 to disable).
+- **Respect challenge unlocks** — never auto-tracks challenges whose level requirement is not met.
 - **Lock slots** you want left alone, and exclude any skills you don't want touched.
 - Manual picks are never evicted unless you opt in.
 

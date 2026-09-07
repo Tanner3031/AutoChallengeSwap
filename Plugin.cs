@@ -20,7 +20,7 @@ namespace AutoChallengeSwap
     {
         public const string PluginGuid = "com.tanner.bloobs.autochallengeswap";
         public const string PluginName = "Auto Challenge Swap";
-        public const string PluginVersion = "2.18.0";
+        public const string PluginVersion = "2.19.0";
 
         internal static ManualLogSource Log;
 
@@ -44,6 +44,7 @@ namespace AutoChallengeSwap
         internal static ConfigEntry<bool> ConcurrentBury;
         internal static ConfigEntry<float> UpdateIntervalSeconds;
         internal static ConfigEntry<float> RollingWindowSeconds;
+        internal static ConfigEntry<float> DropUntracked;
         internal static ConfigEntry<bool> ShowFloatingETA;
         internal static ConfigEntry<float> FloatingETAX;
         internal static ConfigEntry<float> FloatingETAY;
@@ -108,6 +109,9 @@ namespace AutoChallengeSwap
                 "How often (in seconds) the mod evaluates slots and swaps them. Higher = less flickering.");
             RollingWindowSeconds = Config.Bind("2 - Behavior", "RollingWindowSeconds", 15.0f,
                 "How many seconds of history to keep for calculating your actual completion ETA.");
+            DropUntracked = Config.Bind("2 - Behavior", "DropUntracked", 60.0f,
+                new ConfigDescription("Drop mod-managed challenges that have made no progress for this many seconds. Set to 0 to disable.",
+                    new AcceptableValueRange<float>(0.0f, 600.0f)));
 
             ShowFloatingETA = Config.Bind("5 - Dashboard", "ShowFloatingETA", true,
                 "Show a custom, draggable UI panel tracking your recent challenge ETAs.");
@@ -161,6 +165,8 @@ namespace AutoChallengeSwap
         private void Update()
         {
             if (!_skillsBound) TryBindGameData();
+
+            Patches.DropStaleTracked();
 
             if (Input.GetKeyDown(ToggleKey.Value))
             {
@@ -499,20 +505,39 @@ namespace AutoChallengeSwap
         private static ChallengeData _killTracked;
         private static ChallengeData _killBorrowedVictim;
         private static float _lastRecomputeTime = -9999f;
+        private static float _lastStaleCheckTime = -9999f;
         private static readonly Dictionary<string, RollingTracker> _trackers = new Dictionary<string, RollingTracker>();
 
         private class RollingTracker
         {
             private Queue<KeyValuePair<float, double>> _history = new Queue<KeyValuePair<float, double>>();
-            public float LastUpdateTime;
+            private double _lastProgress;
+            public float LastProgressTime { get; private set; } = -9999f;
 
             public double GetRate(float now, float window, double currentProgress)
             {
+                if (_history.Count == 0)
+                {
+                    _lastProgress = currentProgress;
+                    LastProgressTime = now;
+                }
+                else if (currentProgress < _lastProgress)
+                {
+                    // A tier reset starts a new rate sample and is not inactivity.
+                    _history.Clear();
+                    _lastProgress = currentProgress;
+                    LastProgressTime = now;
+                }
+                else if (currentProgress > _lastProgress)
+                {
+                    _lastProgress = currentProgress;
+                    LastProgressTime = now;
+                }
+
                 // Record a new datapoint if empty or if 0.5s has passed (prevents spamming the queue)
                 if (_history.Count == 0 || now - _history.Last().Key > 0.5f)
                 {
                     _history.Enqueue(new KeyValuePair<float, double>(now, currentProgress));
-                    LastUpdateTime = now; // Remember the last time we made progress
                 }
 
                 // Drop data older than the window
@@ -692,6 +717,8 @@ namespace AutoChallengeSwap
             _combatSeen.Clear();
             _modManaged.Clear();
             _ladderCache.Clear();
+            _trackers.Clear();
+            _lastStaleCheckTime = -9999f;
             _adopted = false;
             _lastPrimaryTime = -9999f;
         }
@@ -1003,6 +1030,48 @@ namespace AutoChallengeSwap
             }
         }
 
+        // Remove only mod-managed challenges that have stopped receiving progress. Locked and
+        // manually tracked challenges remain untouched, regardless of the timeout.
+        internal static void DropStaleTracked()
+        {
+            float timeout = Plugin.DropUntracked != null ? Plugin.DropUntracked.Value : 0f;
+            if (timeout <= 0f || Time.time - _lastStaleCheckTime < 1f) return;
+
+            var mgr = ChallengeManager.Instance;
+            if (mgr == null) return;
+            _lastStaleCheckTime = Time.time;
+
+            float now = Time.time;
+            var stale = new List<ChallengeData>();
+            foreach (var tracked in mgr.TrackedChallenges)
+            {
+                if (tracked == null || !_modManaged.Contains(tracked.challengeId) ||
+                    Plugin.Locked.Contains(tracked.challengeId)) continue;
+
+                if (!_trackers.TryGetValue(tracked.challengeId, out var tracker))
+                {
+                    tracker = new RollingTracker();
+                    _trackers[tracked.challengeId] = tracker;
+                }
+
+                tracker.GetRate(now, Plugin.RollingWindowSeconds.Value, mgr.GetProgress(tracked.challengeId));
+                if (now - tracker.LastProgressTime >= timeout)
+                    stale.Add(tracked);
+            }
+
+            if (stale.Count == 0) return;
+            DoSuppressed(() =>
+            {
+                foreach (var tracked in stale)
+                {
+                    if (!mgr.IsTracked(tracked.challengeId)) continue;
+                    mgr.Abandon(tracked);
+                    _modManaged.Remove(tracked.challengeId);
+                    Log($"  abandon stale challenge: {tracked.challengeId}");
+                }
+            });
+        }
+
         // Make the tracked set match `desired` (priority order), within budget, without
         // disturbing manual picks or prematurely dumping active progress during pauses.
         private static void ApplyDesired(ChallengeManager mgr, List<ChallengeData> desired)
@@ -1201,6 +1270,8 @@ namespace AutoChallengeSwap
         private static bool IsTrackable(ChallengeManager mgr, ChallengeData c)
         {
             if (IsExcluded(c)) return false;
+            var pdm = playerDataManager.Instance;
+            if (pdm == null || !ChallengeUIManager.MeetsLevelRequirement(pdm, c)) return false;
             string id = c.challengeId;
             if (mgr.IsFullyCompleted(id))
             {
@@ -1217,6 +1288,8 @@ namespace AutoChallengeSwap
         private static bool IsFillable(ChallengeManager mgr, ChallengeData c)
         {
             if (Plugin.ExcludedTypes.Contains(c.type)) return false;
+            var pdm = playerDataManager.Instance;
+            if (pdm == null || !ChallengeUIManager.MeetsLevelRequirement(pdm, c)) return false;
             string id = c.challengeId;
             if (mgr.IsFullyCompleted(id))
             {
