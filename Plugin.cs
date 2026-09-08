@@ -20,7 +20,7 @@ namespace AutoChallengeSwap
     {
         public const string PluginGuid = "com.tanner.bloobs.autochallengeswap";
         public const string PluginName = "Auto Challenge Swap";
-        public const string PluginVersion = "2.19.0";
+        public const string PluginVersion = "2.19.2";
 
         internal static ManualLogSource Log;
 
@@ -37,6 +37,8 @@ namespace AutoChallengeSwap
         internal static ConfigEntry<bool> AutoRepeatables;
         internal static ConfigEntry<bool> EvictManualChallenges;
         internal static ConfigEntry<bool> FillEmptyWithAmbient;
+        internal static ConfigEntry<bool> AutoTrackSoulBindingSell;
+        internal static ConfigEntry<bool> AutoTrackSoulBindingBank;
         internal static ConfigEntry<string> BackgroundFillRaw;
         internal static ConfigEntry<bool> SuppressNotifications;
         internal static ConfigEntry<bool> RespectAutoProgress;
@@ -70,7 +72,16 @@ namespace AutoChallengeSwap
         internal static Dictionary<string, ChallengeData> ById =
             new Dictionary<string, ChallengeData>(StringComparer.Ordinal);
 
-        private const string SkillsSection = "5 - Auto-Track Skills (uncheck to exclude)";
+        private const string SkillsSection = "8 - Auto-Track Skills (uncheck to exclude)";
+
+        private T MigratedValue<T>(string section, string key, T defaultValue, string legacySection, string legacyKey)
+        {
+            if (Config.TryGetEntry(new ConfigDefinition(section, key), out ConfigEntry<T> current))
+                return current.Value;
+            if (Config.TryGetEntry(new ConfigDefinition(legacySection, legacyKey), out ConfigEntry<T> legacy))
+                return legacy.Value;
+            return defaultValue;
+        }
 
         private void Awake()
         {
@@ -87,66 +98,72 @@ namespace AutoChallengeSwap
             CheckForUpdates = Config.Bind("1 - General", "CheckForUpdates", true,
                 "On startup, check GitHub for a newer release and show an in-game notice if one exists. No files are downloaded or changed.");
 
-            PinTotalXP = Config.Bind("2 - Behavior", "PinTotalXP", true,
-                "Keep 'Gain Total Experience XP' permanently in a slot so it never gets swapped out.");
-            AutoRepeatables = Config.Bind("2 - Behavior", "AutoRepeatables", true,
+            AutoRepeatables = Config.Bind("2 - Activity Tracking", "AutoRepeatables", MigratedValue("2 - Activity Tracking", "AutoRepeatables", true, "2 - Behavior", "AutoRepeatables"),
                 "After a challenge is fully completed, keep auto-tracking its repeatable version.");
-            EvictManualChallenges = Config.Bind("2 - Behavior", "EvictManualChallenges", false,
+            EvictManualChallenges = Config.Bind("2 - Activity Tracking", "EvictManualChallenges", MigratedValue("2 - Activity Tracking", "EvictManualChallenges", false, "2 - Behavior", "EvictManualChallenges"),
                 "If false, challenges you tracked by hand are never auto-removed. If true, any slot may be swapped.");
-            FillEmptyWithAmbient = Config.Bind("2 - Behavior", "FillEmptyWithAmbient", true,
+            AutoTrackSoulBindingSell = Config.Bind("3 - Secondary Activities", "AutoTrackSoulBindingSell", MigratedValue("3 - Secondary Activities", "AutoTrackSoulBindingSell", true, "2 - Behavior", "AutoTrackSoulBindingSell"),
+                "Auto-track the SoulBinding Auto Sell Gold challenge while selling gold. This active activity is separate from passive SoulBinding XP tracking.");
+            AutoTrackSoulBindingBank = Config.Bind("3 - Secondary Activities", "AutoTrackSoulBindingBank", MigratedValue("3 - Secondary Activities", "AutoTrackSoulBindingBank", true, "2 - Behavior", "AutoTrackSoulBindingBank"),
+                "Auto-track the SoulBinding Auto Bank challenge while banking items. This active activity is separate from passive SoulBinding XP tracking.");
+            ConcurrentBury = Config.Bind("3 - Secondary Activities", "ConcurrentBury", MigratedValue("3 - Secondary Activities", "ConcurrentBury", true, "2 - Behavior", "ConcurrentBury"),
+                "Track 'Bury' alongside your main action so it shares slots instead of evicting the primary activity.");
+            FillEmptyWithAmbient = Config.Bind("4 - Passive Fills", "FillEmptyWithAmbient", MigratedValue("4 - Passive Fills", "FillEmptyWithAmbient", true, "2 - Behavior", "FillEmptyWithAmbient"),
                 "Let non-excluded passive challenges (e.g. Travel Distance) fill EMPTY leftover slots. They never evict anything.");
-            BackgroundFillRaw = Config.Bind("2 - Behavior", "BackgroundFillSkills", "SoulBinding",
+            PinTotalXP = Config.Bind("4 - Passive Fills", "PinTotalXP", MigratedValue("4 - Passive Fills", "PinTotalXP", true, "2 - Behavior", "PinTotalXP"),
+                "Keep 'Gain Total Experience XP' permanently in a slot so it never gets swapped out.");
+            BackgroundFillRaw = Config.Bind("4 - Passive Fills", "BackgroundFillSkills", MigratedValue("4 - Passive Fills", "BackgroundFillSkills", "SoulBinding", "2 - Behavior", "BackgroundFillSkills"),
                 "Comma-separated skills whose XP challenges fill any leftover slot during ANY activity (even while actively skilling), not just when idle. For passive/background skills like SoulBinding that progress on their own. These bypass the idle timer and the per-skill exclusion below. They still only fill genuinely empty slots and never evict anything. Leave blank to disable.");
-            PreferNearestCompletion = Config.Bind("2 - Behavior", "PreferNearestCompletion", true,
+            PreferNearestCompletion = Config.Bind("2 - Activity Tracking", "PreferNearestCompletion", MigratedValue("2 - Activity Tracking", "PreferNearestCompletion", true, "2 - Behavior", "PreferNearestCompletion"),
                 "When challenges compete for limited slots (esp. combat), prefer the ones closest to finishing their current tier so you clear challenges (and unlock slots) faster.");
-            RespectAutoProgress = Config.Bind("2 - Behavior", "RespectAutoProgress", true,
+            RespectAutoProgress = Config.Bind("2 - Activity Tracking", "RespectAutoProgress", MigratedValue("2 - Activity Tracking", "RespectAutoProgress", true, "2 - Behavior", "RespectAutoProgress"),
                 "Integrity: only auto-track a challenge up to the tier depth your purchased 'Auto Progress' upgrade covers. Tier 1 is always allowed; deeper tiers require the matching Auto Progress level (so the mod doesn't hand out unlimited progression for free).");
-            AmbientIdleSeconds = Config.Bind("2 - Behavior", "AmbientIdleSeconds", 10,
-                "Passive challenges (Travel Distance, movement/Dexterity XP, etc.) only fill empty slots after this many seconds without any active skilling or combat. Prevents them popping in while you're mid-activity.");
-            SuppressNotifications = Config.Bind("2 - Behavior", "SuppressNotifications", true,
+            AmbientIdleSeconds = Config.Bind("4 - Passive Fills", "AmbientIdleSeconds", MigratedValue("4 - Passive Fills", "AmbientIdleSeconds", 10, "2 - Behavior", "AmbientIdleSeconds"),
+                new ConfigDescription("Passive challenges wait this many real-time seconds after active work before filling empty slots.", new AcceptableValueRange<int>(0, 120)));
+            SuppressNotifications = Config.Bind("1 - General", "SuppressNotifications", MigratedValue("1 - General", "SuppressNotifications", true, "2 - Behavior", "SuppressNotifications"),
                 "Hide the 'Challenge Started / Abandoned' popups generated by automatic swaps.");
-            UpdateIntervalSeconds = Config.Bind("2 - Behavior", "UpdateIntervalSeconds", 2.0f,
-                "How often (in seconds) the mod evaluates slots and swaps them. Higher = less flickering.");
-            RollingWindowSeconds = Config.Bind("2 - Behavior", "RollingWindowSeconds", 15.0f,
-                "How many seconds of history to keep for calculating your actual completion ETA.");
-            DropUntracked = Config.Bind("2 - Behavior", "DropUntracked", 60.0f,
-                new ConfigDescription("Drop mod-managed challenges that have made no progress for this many seconds. Set to 0 to disable.",
-                    new AcceptableValueRange<float>(0.0f, 600.0f)));
+            UpdateIntervalSeconds = Config.Bind("2 - Activity Tracking", "UpdateIntervalSeconds", MigratedValue("2 - Activity Tracking", "UpdateIntervalSeconds", 2.0f, "2 - Behavior", "UpdateIntervalSeconds"),
+                new ConfigDescription("Real-time seconds between slot evaluations. Higher values reduce tracker flicker.", new AcceptableValueRange<float>(0.1f, 10.0f)));
+            RollingWindowSeconds = Config.Bind("2 - Activity Tracking", "RollingWindowSeconds", MigratedValue("2 - Activity Tracking", "RollingWindowSeconds", 15.0f, "2 - Behavior", "RollingWindowSeconds"),
+                new ConfigDescription("Real-time seconds of history used to calculate completion ETA.", new AcceptableValueRange<float>(1.0f, 60.0f)));
+            DropUntracked = Config.Bind("2 - Activity Tracking", "DropUntracked", MigratedValue("2 - Activity Tracking", "DropUntracked", 60.0f, "2 - Behavior", "DropUntracked"),
+                new ConfigDescription("Real-time seconds without progress before a mod-managed challenge is dropped. Set to 0 to disable.", new AcceptableValueRange<float>(0.0f, 600.0f)));
 
-            ShowFloatingETA = Config.Bind("5 - Dashboard", "ShowFloatingETA", true,
-                "Show a custom, draggable UI panel tracking your recent challenge ETAs.");
-
-            FloatingETACount = Config.Bind("5 - Dashboard", "DashboardSize", 6,
-                new ConfigDescription("How many of your most recently active challenges to display in the dashboard.", new AcceptableValueRange<int>(1, 8)));
-
-            DashboardTextSize = Config.Bind("5 - Dashboard", "DashboardTextSize", 15,
-                new ConfigDescription("Font size of the text in the dashboard.", new AcceptableValueRange<int>(10, 30)));
-            FloatingETAX = Config.Bind("5 - Dashboard", "PositionX", 20f, "Dashboard X position (updates automatically when you drag it).");
-            FloatingETAY = Config.Bind("5 - Dashboard", "PositionY", -200f, "Dashboard Y position (updates automatically when you drag it).");
-
-            KillSwapAtDeath = Config.Bind("3 - Combat", "KillSwapAtDeath", true,
+            KillSwapAtDeath = Config.Bind("5 - Combat", "KillSwapAtDeath", MigratedValue("5 - Combat", "KillSwapAtDeath", true, "3 - Combat", "KillSwapAtDeath"),
                 "At the instant an enemy dies, briefly track its 'Kill X' challenge so the kill counts, then revert. Lets you farm Hits/Damage AND Kills on limited slots.");
-            DropTotalXpInCombat = Config.Bind("3 - Combat", "DropTotalXpInCombat", false,
+            DropTotalXpInCombat = Config.Bind("5 - Combat", "DropTotalXpInCombat", MigratedValue("5 - Combat", "DropTotalXpInCombat", false, "3 - Combat", "DropTotalXpInCombat"),
                 "While in combat, don't pin Total XP — frees that slot for Hit/Damage/Kill. (Total XP still applies to your other activities.)");
 
-            ActionTypesRaw = Config.Bind("4 - Rules (advanced)", "ActionTypes",
-                "Mine,Chop,Fish,Forage,Gather,Grow,Steal,Cook,Craft,Burn",
-                "Comma-separated ChallengeType names that count as intentional 'actions' and drive a slot recompute.");
-            CombatTypesRaw = Config.Bind("4 - Rules (advanced)", "CombatTypes", "Hit,Damage,ReduceDamage",
-                "Comma-separated ChallengeType names treated as ongoing combat (tracked while fighting). ReduceDamage = block/mitigation.");
-            ExcludedSkillsRaw = Config.Bind("4 - Rules (advanced)", "ExtraExcludedSkills", "",
-                "Extra comma-separated skill names to exclude, on top of the per-skill checkboxes below.");
-            ExcludedTypesRaw = Config.Bind("4 - Rules (advanced)", "ExcludedTypes", "",
-                "Comma-separated ChallengeType names that are NEVER auto-tracked (e.g. 'Distance').");
-            LowPriorityTypesRaw = Config.Bind("4 - Rules (advanced)", "LowPriorityTypes", "Heal,ReduceDamage",
-                "Comma-separated ChallengeType names ranked BELOW everything else when slots are contested (the slow 'trickle' challenges).");
-            LockedIdsRaw = Config.Bind("4 - Rules (advanced)", "LockedChallengeIds", "",
-                "Internal: challenge IDs you've locked with the Lock hotkey. Usually managed via the hotkey, not edited by hand.");
+            ShowFloatingETA = Config.Bind("6 - Dashboard", "ShowFloatingETA", MigratedValue("6 - Dashboard", "ShowFloatingETA", true, "5 - Dashboard", "ShowFloatingETA"),
+                "Show a custom, draggable UI panel tracking your recent challenge ETAs.");
 
-            ConcurrentBury = Config.Bind("2 - Behavior", "ConcurrentBury", true,
-                "Track 'Bury' alongside your main action (like Fishing) so they share slots instead of evicting each other.");
+            FloatingETACount = Config.Bind("6 - Dashboard", "DashboardSize", MigratedValue("6 - Dashboard", "DashboardSize", 6, "5 - Dashboard", "DashboardSize"),
+                new ConfigDescription("How many of your most recently active challenges to display in the dashboard.", new AcceptableValueRange<int>(1, 8)));
 
+            DashboardTextSize = Config.Bind("6 - Dashboard", "DashboardTextSize", MigratedValue("6 - Dashboard", "DashboardTextSize", 15, "5 - Dashboard", "DashboardTextSize"),
+                new ConfigDescription("Font size of the text in the dashboard.", new AcceptableValueRange<int>(10, 30)));
+            FloatingETAX = Config.Bind("6 - Dashboard", "PositionX", MigratedValue("6 - Dashboard", "PositionX", 20f, "5 - Dashboard", "PositionX"), "Dashboard X position (updates automatically when you drag it).");
+            FloatingETAY = Config.Bind("6 - Dashboard", "PositionY", MigratedValue("6 - Dashboard", "PositionY", -200f, "5 - Dashboard", "PositionY"), "Dashboard Y position (updates automatically when you drag it).");
 
+            ActionTypesRaw = Config.Bind("7 - Advanced Rules", "ActionTypes",
+                MigratedValue("7 - Advanced Rules", "ActionTypes", "Mine,Chop,Fish,Forage,Gather,Grow,Steal,Cook,Craft,Burn", "4 - Rules (advanced)", "ActionTypes"),
+                new ConfigDescription("Comma-separated ChallengeType names that count as intentional 'actions' and drive a slot recompute.", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true }));
+            CombatTypesRaw = Config.Bind("7 - Advanced Rules", "CombatTypes", MigratedValue("7 - Advanced Rules", "CombatTypes", "Hit,Damage,ReduceDamage", "4 - Rules (advanced)", "CombatTypes"),
+                new ConfigDescription("Comma-separated ChallengeType names treated as ongoing combat (tracked while fighting). ReduceDamage = block/mitigation.", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true }));
+            ExcludedSkillsRaw = Config.Bind("7 - Advanced Rules", "ExtraExcludedSkills", MigratedValue("7 - Advanced Rules", "ExtraExcludedSkills", "", "4 - Rules (advanced)", "ExtraExcludedSkills"),
+                new ConfigDescription("Extra comma-separated skill names to exclude, on top of the per-skill checkboxes below.", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true }));
+            ExcludedTypesRaw = Config.Bind("7 - Advanced Rules", "ExcludedTypes", MigratedValue("7 - Advanced Rules", "ExcludedTypes", "", "4 - Rules (advanced)", "ExcludedTypes"),
+                new ConfigDescription("Comma-separated ChallengeType names that are NEVER auto-tracked (e.g. 'Distance').", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true }));
+            LowPriorityTypesRaw = Config.Bind("7 - Advanced Rules", "LowPriorityTypes", MigratedValue("7 - Advanced Rules", "LowPriorityTypes", "Heal,ReduceDamage", "4 - Rules (advanced)", "LowPriorityTypes"),
+                new ConfigDescription("Comma-separated ChallengeType names ranked BELOW everything else when slots are contested (the slow 'trickle' challenges).", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true }));
+            LockedIdsRaw = Config.Bind("7 - Advanced Rules", "LockedChallengeIds", MigratedValue("7 - Advanced Rules", "LockedChallengeIds", "", "4 - Rules (advanced)", "LockedChallengeIds"),
+                new ConfigDescription("Internal: challenge IDs you've locked with the Lock hotkey. Usually managed via the hotkey, not edited by hand.", null,
+                    new ConfigurationManagerAttributes { IsAdvanced = true }));
 
             RebuildCaches();
             // Rebuild parsed caches AND force the next event to re-evaluate slots. Without the
@@ -237,6 +254,10 @@ namespace AutoChallengeSwap
         private static void RebuildCaches()
         {
             ActionTypes = ParseTypes(ActionTypesRaw.Value);
+            // These are active SoulBinding-tree activities, not passive SoulBinding XP.
+            // Add them after parsing so existing configs also receive the support.
+            if (AutoTrackSoulBindingSell.Value) ActionTypes.Add(ChallengeType.AutoSellGold);
+            if (AutoTrackSoulBindingBank.Value) ActionTypes.Add(ChallengeType.AutoBank);
             CombatTypes = ParseTypes(CombatTypesRaw.Value);
             ExcludedTypes = ParseTypes(ExcludedTypesRaw.Value);
             LowPriorityTypes = ParseTypes(LowPriorityTypesRaw.Value);
@@ -485,15 +506,20 @@ namespace AutoChallengeSwap
         // EvictManualChallenges is on.
         private static readonly HashSet<string> _modManaged = new HashSet<string>();
 
-        // Combat recency: challengeId -> Time.time last seen. Used to know which combat
+        // Combat recency: challengeId -> unscaled time last seen. Used to know which combat
         // challenges are "active" right now (adapts to your selected style automatically).
         private static readonly Dictionary<string, float> _combatSeen = new Dictionary<string, float>();
+        private static readonly Dictionary<string, float> _secondarySeen = new Dictionary<string, float>();
+        private static readonly HashSet<string> _primaryManagedIds = new HashSet<string>();
         private static string _combatSignature;
         private const float CombatWindow = 20f;
+        private const float SecondaryWindow = 20f;
+        private const float CombatHandoffGrace = 0.75f;
 
         // Last time a real skilling/combat action produced progress. Passive challenges are
         // gated until you've been idle from these for AmbientIdleSeconds.
         private static float _lastPrimaryTime = -9999f;
+        private static float _lastNonCombatPrimaryTime = -9999f;
 
         // Slots restored from a save look like manual picks (the mod didn't place them this
         // session). Adopt them the first time the mod acts so it can reorganize them.
@@ -585,9 +611,33 @@ namespace AutoChallengeSwap
         {
             ChallengeData c = mgr.GetChallengeByTarget(target, type);
             if (c == null || !IsTrackable(mgr, c)) return;
+            AdoptExisting(mgr);
 
-            _lastBuryTime = Time.time;
+            // The game allows only one Bury challenge at a time. Release an older
+            // mod-managed Bury immediately when the active bone target changes;
+            // stale cleanup is intentionally slower for ordinary pauses.
+            var oldBury = mgr.TrackedChallenges
+                .Where(t => t != null && t.type == ChallengeType.Bury &&
+                    t.challengeId != c.challengeId && _modManaged.Contains(t.challengeId) &&
+                    !Plugin.Locked.Contains(t.challengeId))
+                .ToList();
+            if (oldBury.Count > 0)
+            {
+                DoSuppressed(() =>
+                {
+                    foreach (var old in oldBury)
+                    {
+                        if (mgr.IsTracked(old.challengeId)) mgr.Abandon(old);
+                        _modManaged.Remove(old.challengeId);
+                        _secondarySeen.Remove(old.challengeId);
+                        Log($"  replace old Bury challenge: {old.challengeId}");
+                    }
+                });
+            }
+
+            _lastBuryTime = Time.unscaledTime;
             _recentBuryChallenge = c;
+            _secondarySeen[c.challengeId] = Time.unscaledTime;
 
             // If we have a main action running, re-trigger it so it pulls in the Bury challenge
             if (!string.IsNullOrEmpty(_currentActionKey))
@@ -596,13 +646,14 @@ namespace AutoChallengeSwap
                 if (parts.Length == 2 && Enum.TryParse(parts[0], out ChallengeType mainType))
                 {
                     _currentActionKey = null; // Force a recompute
-                    HandleAction(mgr, mainType, parts[1]);
+                    ChallengeData mainAction = mgr.GetChallengeByTarget(parts[1], mainType);
+                    HandleAction(mgr, mainType, parts[1], mainAction?.skill);
                 }
             }
             else
             {
                 // No main action? Act like a standard action.
-                HandleAction(mgr, type, target);
+                HandleAction(mgr, type, target, c.skill);
             }
         }
 
@@ -621,7 +672,7 @@ namespace AutoChallengeSwap
             }
 
             double progress = mgr.GetProgress(c.challengeId);
-            double rate = tracker.GetRate(Time.time, Plugin.RollingWindowSeconds.Value, progress);
+            double rate = tracker.GetRate(Time.unscaledTime, Plugin.RollingWindowSeconds.Value, progress);
 
             if (rate <= 0.0) return double.MaxValue; // Stalled or cold start
 
@@ -715,12 +766,15 @@ namespace AutoChallengeSwap
             _currentActionKey = null;
             _combatSignature = null;
             _combatSeen.Clear();
+            _secondarySeen.Clear();
+            _primaryManagedIds.Clear();
             _modManaged.Clear();
             _ladderCache.Clear();
             _trackers.Clear();
             _lastStaleCheckTime = -9999f;
             _adopted = false;
             _lastPrimaryTime = -9999f;
+            _lastNonCombatPrimaryTime = -9999f;
         }
 
         [HarmonyPostfix]
@@ -740,14 +794,14 @@ namespace AutoChallengeSwap
                 bool isCombat = Plugin.CombatTypes.Contains(type);
                 bool isBury = Plugin.ConcurrentBury.Value && type.ToString() == "Bury";
                 bool isAction = Plugin.ActionTypes.Contains(type);
-                if (isCombat || isAction) _lastPrimaryTime = Time.time;
+                if (isCombat || (isAction && !IsSecondaryActivity(type))) _lastPrimaryTime = Time.unscaledTime;
 
                 if (isCombat)
                     HandleCombat(__instance, type, target, skill);
                 else if (isBury)
                     HandleBury(__instance, type, target);
                 else if (isAction)
-                    HandleAction(__instance, type, target);
+                    HandleAction(__instance, type, target, skill);
                 else if (Plugin.FillEmptyWithAmbient.Value)
                     HandleAmbient(__instance, type, target);
             }
@@ -897,12 +951,19 @@ namespace AutoChallengeSwap
         // ---- Combat: keep the actively-progressing Hit/Damage challenges tracked -----
         private static void HandleCombat(ChallengeManager mgr, ChallengeType type, string target, string skill)
         {
+            if (!string.IsNullOrEmpty(_currentActionKey) &&
+                Time.unscaledTime - _lastNonCombatPrimaryTime < CombatHandoffGrace)
+            {
+                Log($"Combat callback ignored during activity handoff: {type}/{target}/{skill}");
+                return;
+            }
+
             ChallengeData c = FindChallenge(type, target, skill);
             if (c == null) { Log($"Combat: no challenge for {type}/{target}/{skill}"); return; }
             if (!IsTrackable(mgr, c)) { Log($"Combat: '{c.challengeId}' not trackable (excluded/completed)"); return; }
             AdoptExisting(mgr);
 
-            float now = Time.time;
+            float now = Time.unscaledTime;
             _combatSeen[c.challengeId] = now;
 
             // Active combat challenges = those seen within the window.
@@ -922,6 +983,8 @@ namespace AutoChallengeSwap
 
             // Rank so the best challenges win contested slots.
             var desired = Prioritize(mgr, active);
+            var newPrimaryIds = new HashSet<string>(
+                active.Where(c => IsPrimaryChallenge(c.type)).Select(c => c.challengeId));
 
             // Passive background skills (e.g. SoulBinding) fill any slot combat leaves open.
             AppendBackgroundFills(mgr, desired);
@@ -931,39 +994,96 @@ namespace AutoChallengeSwap
             // ---- UI THROTTLE ----
             // Prevents the tracker UI from visibly flickering back and forth between challenges
             // that have very similar ETAs. Only recompute and swap slots when the interval expires.
-            if (sig == _combatSignature && Time.time - _lastRecomputeTime < Plugin.UpdateIntervalSeconds.Value) return;
+            if (sig == _combatSignature && Time.unscaledTime - _lastRecomputeTime < Plugin.UpdateIntervalSeconds.Value) return;
 
-            _lastRecomputeTime = Time.time;
+            _lastRecomputeTime = Time.unscaledTime;
             _combatSignature = sig;
             _currentActionKey = null; // leaving/!action — next real action will recompute
 
             Log($"Combat recompute → [{string.Join(", ", desired.Select(d => d.challengeId))}]");
-            ApplyDesired(mgr, desired);
+            ApplyDesired(mgr, desired, true, _primaryManagedIds);
+            _primaryManagedIds.Clear();
+            foreach (var id in newPrimaryIds) _primaryManagedIds.Add(id);
         }
 
         // An intentional action (mining an ore, chopping a tree, ...) → recompute slots.
-        private static void HandleAction(ChallengeManager mgr, ChallengeType type, string target)
+        private static void HandleAction(ChallengeManager mgr, ChallengeType type, string target, string skill)
         {
             string key = type + ":" + target;
-            bool isSameAction = (key == _currentActionKey);
+            bool isSecondary = IsSecondaryActivity(type);
+            bool isSameAction = !isSecondary && key == _currentActionKey;
 
             // ---- UI THROTTLE ----
             // Instead of returning immediately if the action is the same, we check if enough time
             // has passed. This allows the rolling window ETA to shift priorities smoothly
             // without causing constant UI flickering on every single gathering tick.
-            if (isSameAction && Time.time - _lastRecomputeTime < Plugin.UpdateIntervalSeconds.Value) return;
+            if (isSameAction && Time.unscaledTime - _lastRecomputeTime < Plugin.UpdateIntervalSeconds.Value) return;
 
-            _lastRecomputeTime = Time.time;
+            _lastRecomputeTime = Time.unscaledTime;
 
-            ChallengeData action = mgr.GetChallengeByTarget(target, type);
+            ChallengeData action = IsSoulBindingLadderAction(type)
+                ? FindChallenge(type, target, skill)
+                : mgr.GetChallengeByTarget(target, type);
             if (action == null) return;
             AdoptExisting(mgr);
 
             var desired = new List<ChallengeData>();
-            AddIfTrackable(mgr, action, desired);
+            var newPrimaryIds = new HashSet<string>();
+            if (isSecondary)
+            {
+                _secondarySeen[action.challengeId] = Time.unscaledTime;
 
-            if (!string.IsNullOrEmpty(action.skill))
-                AddIfTrackable(mgr, mgr.GetChallengeByTarget(action.skill, ChallengeType.Experience), desired);
+                // Keep the primary activity at the front. Secondary activity challenges
+                // share the remaining budget and never replace the primary action.
+                if (!string.IsNullOrEmpty(_currentActionKey))
+                {
+                    string[] primaryParts = _currentActionKey.Split(':');
+                    if (primaryParts.Length == 2 && Enum.TryParse(primaryParts[0], out ChallengeType primaryType))
+                    {
+                        ChallengeData primary = mgr.GetChallengeByTarget(primaryParts[1], primaryType);
+                        AddIfTrackable(mgr, primary, desired);
+                        if (primary != null && !string.IsNullOrEmpty(primary.skill))
+                            AddIfTrackable(mgr, mgr.GetChallengeByTarget(primary.skill, ChallengeType.Experience), desired);
+                    }
+                }
+                else
+                {
+                    foreach (var combat in _combatSeen
+                        .Where(kv => Time.unscaledTime - kv.Value <= CombatWindow)
+                        .Select(kv => Plugin.ById.TryGetValue(kv.Key, out var c) ? c : null)
+                        .Where(c => c != null && IsTrackable(mgr, c)))
+                        AddIfTrackable(mgr, combat, desired);
+                }
+
+                foreach (var secondary in _secondarySeen
+                    .Where(kv => Time.unscaledTime - kv.Value <= SecondaryWindow)
+                    .Select(kv => Plugin.ById.TryGetValue(kv.Key, out var c) ? c : null)
+                    .Where(c => c != null && IsTrackable(mgr, c)))
+                    AddIfTrackable(mgr, secondary, desired);
+
+                if (desired.Count == 0)
+                    AddIfTrackable(mgr, action, desired);
+            }
+            else
+            {
+                AddIfTrackable(mgr, action, desired);
+                newPrimaryIds.Add(action.challengeId);
+                if (!string.IsNullOrEmpty(action.skill))
+                {
+                    ChallengeData skillChallenge = mgr.GetChallengeByTarget(action.skill, ChallengeType.Experience);
+                    AddIfTrackable(mgr, skillChallenge, desired);
+                    if (skillChallenge != null) newPrimaryIds.Add(skillChallenge.challengeId);
+                }
+            }
+
+            if (!isSecondary)
+            {
+                foreach (var secondary in _secondarySeen
+                    .Where(kv => Time.unscaledTime - kv.Value <= SecondaryWindow)
+                    .Select(kv => Plugin.ById.TryGetValue(kv.Key, out var c) ? c : null)
+                    .Where(c => c != null && IsTrackable(mgr, c)))
+                    AddIfTrackable(mgr, secondary, desired);
+            }
 
             // Total XP is always offered LAST (lowest priority). When PinTotalXP is on it's
             // effectively guaranteed a slot; when off it still fills a genuinely open slot but
@@ -975,23 +1095,22 @@ namespace AutoChallengeSwap
             // background skills (e.g. SoulBinding). Lowest priority, free-budget only.
             AppendBackgroundFills(mgr, desired);
 
-            // Inject concurrent bury if it happened recently
-            if (Plugin.ConcurrentBury.Value && _recentBuryChallenge != null)
-            {
-                if (Time.time - _lastBuryTime <= 4f && IsTrackable(mgr, _recentBuryChallenge))
-                {
-                    if (!desired.Contains(_recentBuryChallenge))
-                    {
-                        desired.Insert(0, _recentBuryChallenge); // Insert at the top to guarantee a slot
-                    }
-                }
-            }
-
             if (desired.Count == 0) return;
 
-            _currentActionKey = key;
+            if (!isSecondary)
+            {
+                _lastNonCombatPrimaryTime = Time.unscaledTime;
+                _combatSeen.Clear();
+                _currentActionKey = key;
+                Log($"Primary activity → {key}; clearing previous primary bundle.");
+            }
             _combatSignature = null;
-            ApplyDesired(mgr, desired);
+            ApplyDesired(mgr, desired, !isSecondary, _primaryManagedIds);
+            if (!isSecondary)
+            {
+                _primaryManagedIds.Clear();
+                foreach (var id in newPrimaryIds) _primaryManagedIds.Add(id);
+            }
         }
 
         // Passive progress (movement, off-skill XP): only fill empty slots, never evict, and
@@ -1001,7 +1120,7 @@ namespace AutoChallengeSwap
             // Background-fill skills (e.g. SoulBinding) skip the idle wait — they progress
             // passively and never compete with what you're actively doing.
             bool isBackground = type == ChallengeType.Experience && Plugin.BackgroundFillSkills.Contains(target);
-            if (!isBackground && Time.time - _lastPrimaryTime < Plugin.AmbientIdleSeconds.Value) return;
+            if (!isBackground && Time.unscaledTime - _lastPrimaryTime < Plugin.AmbientIdleSeconds.Value) return;
             if (mgr.TrackedCount >= mgr.MaxTrackedCount) return;
 
             ChallengeData c = mgr.GetChallengeByTarget(target, type);
@@ -1035,13 +1154,14 @@ namespace AutoChallengeSwap
         internal static void DropStaleTracked()
         {
             float timeout = Plugin.DropUntracked != null ? Plugin.DropUntracked.Value : 0f;
-            if (timeout <= 0f || Time.time - _lastStaleCheckTime < 1f) return;
+            if (timeout <= 0f || Time.unscaledTime - _lastStaleCheckTime < 1f) return;
 
             var mgr = ChallengeManager.Instance;
             if (mgr == null) return;
-            _lastStaleCheckTime = Time.time;
+            _lastStaleCheckTime = Time.unscaledTime;
+            AdoptExisting(mgr);
 
-            float now = Time.time;
+            float now = Time.unscaledTime;
             var stale = new List<ChallengeData>();
             foreach (var tracked in mgr.TrackedChallenges)
             {
@@ -1074,7 +1194,8 @@ namespace AutoChallengeSwap
 
         // Make the tracked set match `desired` (priority order), within budget, without
         // disturbing manual picks or prematurely dumping active progress during pauses.
-        private static void ApplyDesired(ChallengeManager mgr, List<ChallengeData> desired)
+        private static void ApplyDesired(ChallengeManager mgr, List<ChallengeData> desired, bool replacePrimary,
+            ISet<string> previousPrimaryIds)
         {
             var desiredIds = new HashSet<string>(desired.Select(d => d.challengeId));
             var currentTracked = mgr.TrackedChallenges.Where(t => t != null).ToList();
@@ -1089,6 +1210,14 @@ namespace AutoChallengeSwap
                     if (desiredIds.Contains(t.challengeId)) continue;
                     if (Plugin.Locked.Contains(t.challengeId)) { Log($"  keep (locked): {t.challengeId}"); continue; }
                     if (!_modManaged.Contains(t.challengeId)) { Log($"  keep (manual): {t.challengeId}"); continue; }
+
+                    if (replacePrimary && (IsPrimaryChallenge(t.type) || previousPrimaryIds.Contains(t.challengeId)))
+                    {
+                        mgr.Abandon(t);
+                        _modManaged.Remove(t.challengeId);
+                        Log($"  replace old primary challenge: {t.challengeId}");
+                        continue;
+                    }
 
                     // If we have free space, don't drop anything just because the action key paused for a second!
                     if (mgr.TrackedCount < mgr.MaxTrackedCount) continue;
@@ -1315,9 +1444,25 @@ namespace AutoChallengeSwap
         private static bool IsExcluded(ChallengeData c)
         {
             if (Plugin.ExcludedTypes.Contains(c.type)) return true;
-            if (Plugin.IsNameExcluded(c.skill)) return true;
+            if (!IsSoulBindingLadderAction(c.type) && Plugin.IsNameExcluded(c.skill)) return true;
             if (c.type == ChallengeType.Experience && Plugin.IsNameExcluded(c.targetItemName)) return true;
             return false;
+        }
+
+        private static bool IsSoulBindingLadderAction(ChallengeType type)
+        {
+            return type == ChallengeType.AutoSellGold || type == ChallengeType.AutoBank;
+        }
+
+        private static bool IsSecondaryActivity(ChallengeType type)
+        {
+            return type == ChallengeType.Bury || IsSoulBindingLadderAction(type);
+        }
+
+        private static bool IsPrimaryChallenge(ChallengeType type)
+        {
+            return Plugin.CombatTypes.Contains(type) ||
+                   (Plugin.ActionTypes.Contains(type) && !IsSecondaryActivity(type));
         }
 
         private static void DoSuppressed(Action action)
@@ -1494,9 +1639,9 @@ namespace AutoChallengeSwap
         private void Update()
         {
             // Refresh the dashboard text every 1 second
-            if (Time.time > _nextUpdate)
+            if (Time.unscaledTime > _nextUpdate)
             {
-                _nextUpdate = Time.time + 1f;
+                _nextUpdate = Time.unscaledTime + 1f;
                 _text.text = Patches.GetDashboardText(Plugin.FloatingETACount.Value);
                 _text.fontSize = Plugin.DashboardTextSize.Value; // Live update when using the F1 slider
             }
@@ -1514,5 +1659,10 @@ namespace AutoChallengeSwap
             Plugin.FloatingETAX.Value = _rect.anchoredPosition.x;
             Plugin.FloatingETAY.Value = _rect.anchoredPosition.y;
         }
+    }
+    // Read by BepInEx ConfigurationManager via reflection.
+    internal sealed class ConfigurationManagerAttributes
+    {
+        public bool? IsAdvanced;
     }
 }
