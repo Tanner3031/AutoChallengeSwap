@@ -20,7 +20,7 @@ namespace AutoChallengeSwap
     {
         public const string PluginGuid = "com.tanner.bloobs.autochallengeswap";
         public const string PluginName = "Auto Challenge Swap";
-        public const string PluginVersion = "2.19.2";
+        public const string PluginVersion = "2.19.3";
 
         internal static ManualLogSource Log;
 
@@ -317,7 +317,7 @@ namespace AutoChallengeSwap
     {
         // ---- Set GitHubOwner to your GitHub account once the repo exists. While it's empty
         //      the check is skipped entirely (no network call), so builds stay inert until set.
-        private const string GitHubOwner = "Tanner3031";
+        private const string GitHubOwner = "Gorillix";
         private const string GitHubRepo = "AutoChallengeSwap";
 
         public static IEnumerator Check(string pluginName, string currentVersion)

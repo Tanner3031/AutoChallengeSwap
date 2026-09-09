@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.19.3
+
+- Corrected the update checker to query the `Gorillix/AutoChallengeSwap` GitHub Releases API and link to that repository's latest release.
+
 ## 2.19.2
 
 - Fixed stale mod-managed challenges remaining in the Challenge Tracker after activity changes.
