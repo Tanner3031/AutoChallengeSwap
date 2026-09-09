@@ -146,9 +146,13 @@ namespace AutoChallengeSwap
             FloatingETAY = Config.Bind("6 - Dashboard", "PositionY", MigratedValue("6 - Dashboard", "PositionY", -200f, "5 - Dashboard", "PositionY"), "Dashboard Y position (updates automatically when you drag it).");
 
             ActionTypesRaw = Config.Bind("7 - Advanced Rules", "ActionTypes",
-                MigratedValue("7 - Advanced Rules", "ActionTypes", "Mine,Chop,Fish,Forage,Gather,Grow,Steal,Cook,Craft,Burn", "4 - Rules (advanced)", "ActionTypes"),
+                MigratedValue("7 - Advanced Rules", "ActionTypes", "Mine,Chop,Fish,Forage,Gather,Grow,Steal,Cook,Craft,Burn,Sacrifice", "4 - Rules (advanced)", "ActionTypes"),
                 new ConfigDescription("Comma-separated ChallengeType names that count as intentional 'actions' and drive a slot recompute.", null,
                     new ConfigurationManagerAttributes { IsAdvanced = true }));
+            if (!Split(ActionTypesRaw.Value).Any(s => string.Equals(s, nameof(ChallengeType.Sacrifice), StringComparison.OrdinalIgnoreCase)))
+                ActionTypesRaw.Value = string.IsNullOrWhiteSpace(ActionTypesRaw.Value)
+                    ? nameof(ChallengeType.Sacrifice)
+                    : ActionTypesRaw.Value.TrimEnd() + ",Sacrifice";
             CombatTypesRaw = Config.Bind("7 - Advanced Rules", "CombatTypes", MigratedValue("7 - Advanced Rules", "CombatTypes", "Hit,Damage,ReduceDamage", "4 - Rules (advanced)", "CombatTypes"),
                 new ConfigDescription("Comma-separated ChallengeType names treated as ongoing combat (tracked while fighting). ReduceDamage = block/mitigation.", null,
                     new ConfigurationManagerAttributes { IsAdvanced = true }));
@@ -1024,7 +1028,12 @@ namespace AutoChallengeSwap
             ChallengeData action = IsSoulBindingLadderAction(type)
                 ? FindChallenge(type, target, skill)
                 : mgr.GetChallengeByTarget(target, type);
-            if (action == null) return;
+            if (action == null)
+            {
+                if (type == ChallengeType.Experience && Plugin.FillEmptyWithAmbient.Value)
+                    HandleAmbient(mgr, type, target);
+                return;
+            }
             AdoptExisting(mgr);
 
             var desired = new List<ChallengeData>();
@@ -1060,6 +1069,15 @@ namespace AutoChallengeSwap
                     .Select(kv => Plugin.ById.TryGetValue(kv.Key, out var c) ? c : null)
                     .Where(c => c != null && IsTrackable(mgr, c)))
                     AddIfTrackable(mgr, secondary, desired);
+
+                // Secondary activity must not dislodge passive devotion/progression
+                // challenges that are already being tracked. They are not in the
+                // activity cache, but Bury and SoulBinding progress share the same
+                // limited tracker slots.
+                foreach (var tracked in mgr.TrackedChallenges
+                    .Where(t => t != null && t.type == ChallengeType.Experience &&
+                        _modManaged.Contains(t.challengeId) && IsFillable(mgr, t)))
+                    AddIfTrackable(mgr, tracked, desired);
 
                 if (desired.Count == 0)
                     AddIfTrackable(mgr, action, desired);
@@ -1121,7 +1139,6 @@ namespace AutoChallengeSwap
             // passively and never compete with what you're actively doing.
             bool isBackground = type == ChallengeType.Experience && Plugin.BackgroundFillSkills.Contains(target);
             if (!isBackground && Time.unscaledTime - _lastPrimaryTime < Plugin.AmbientIdleSeconds.Value) return;
-            if (mgr.TrackedCount >= mgr.MaxTrackedCount) return;
 
             ChallengeData c = mgr.GetChallengeByTarget(target, type);
             if (c == null) return;
@@ -1131,6 +1148,7 @@ namespace AutoChallengeSwap
             if (mgr.IsTracked(c.challengeId)) return;
             if (mgr.GetConflictingTracked(c) != null) return;
 
+            if (mgr.TrackedCount >= mgr.MaxTrackedCount) return;
             DoSuppressed(() => { if (mgr.TryTrack(c)) _modManaged.Add(c.challengeId); });
         }
 
