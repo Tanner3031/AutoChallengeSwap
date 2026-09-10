@@ -3,7 +3,7 @@
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
     <AssemblyName>AutoChallengeSwap</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>2.19.3</Version>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -13,6 +13,7 @@
     <GameDir>E:\SteamLibrary\steamapps\common\Bloobs Adventure Idle</GameDir>
     <Managed>$(GameDir)\Bloobs Adventure Idle_Data\Managed</Managed>
     <BepCore>$(GameDir)\BepInEx\core</BepCore>
+    <BepPlugins>$(GameDir)\BepInEx\plugins</BepPlugins>
   </PropertyGroup>
 
   <ItemGroup>
@@ -57,5 +58,9 @@
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+
+  <Target Name="PostBuild" AfterTargets="PostBuildEvent">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(BepPlugins)" />
+  </Target>
 
 </Project>
